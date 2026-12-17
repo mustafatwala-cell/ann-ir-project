@@ -1,0 +1,139 @@
+\documentclass[11pt]{article}
+\usepackage[review]{acl}
+\usepackage{times,latexsym,booktabs,graphicx}
+\usepackage{amsmath}
+
+\title{Recall--Latency Trade-offs of HNSW, IVF and Flat Search for Dense Passage Retrieval on MS MARCO}
+
+\author{
+  Mustafa Mohammed Abdelaziz Twala \and Omar Mohamed Abdelwahed Hamed \\
+  \textbf{Menna Mostafa Ali Abdelhamid Khalil} \and \textbf{Nada Mahmoud Abdelhamid Hamed} \\
+  \textbf{Salma Maged Emam Galal Abdelmageed} \and \textbf{Salma Salah Fouad Abdelkader Elkholy}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Dense passage retrieval systems rely on approximate nearest-neighbour (ANN) indexes to achieve low-latency search at scale, yet the relationship between ANN recall loss, ranking effectiveness, and system efficiency remains an empirical trade-off. We compare exact search (Flat), Hierarchical Navigable Small World (HNSW), and Inverted File (IVF) indexes in FAISS on a 1-million-passage subset of MS MARCO using the \texttt{msmarco-distilbert-base-tas-b} bi-encoder, alongside a tuned BM25 baseline. Operating points are selected strictly on a held-out 1,000-query tuning split, and effectiveness is evaluated on MS MARCO dev (5,980 test queries) and TREC DL 2019/2020 with paired $t$-tests and randomisation tests. HNSW ($M=32$, $\text{efSearch}=512$) reaches \textbf{99.69\%} of exact Flat MRR@10 (0.6503 vs.\ 0.6522; a small but significant loss) at \textbf{49.3$\times$} lower single-query latency (5.586\,ms vs.\ 275.322\,ms). At a 95\% ANN recall@10 target, HNSW ($M=32$, $\text{efSearch}=64$) is \textbf{17.4$\times$} faster than IVF ($\text{nlist}=4096$, $\text{nprobe}=256$) with comparable MRR@10 (0.6387 vs.\ 0.6349). IVF, however, builds 10.3$\times$ faster and uses 7.5\% less memory. The speed-up over Flat depends on the measurement protocol: under batched throughput it shrinks to 4.4$\times$. At the lowest-recall setting, ANN losses concentrate on short (1--4 word) queries and on \emph{who} queries.
+\end{abstract}
+
+\section{Introduction}
+Dense retrieval models encode queries and passages into continuous vector spaces, replacing lexical inverted-index matching with maximum inner product search (MIPS). While exact exhaustive (\emph{flat}) search guarantees optimal retrieval quality for a given encoder, its $O(N \cdot d)$ query-time complexity becomes prohibitive for low-latency serving over large corpora. Approximate nearest-neighbour (ANN) indexes such as HNSW graphs and IVF clustering indexes reduce search latency by orders of magnitude, at the cost of potentially missing true top-$k$ neighbours.
+
+\textbf{Research question:} On MS MARCO passage retrieval, how do HNSW, IVF and exact (flat) search trade off recall, effectiveness (MRR@10, nDCG@10, Recall@100), latency, index size, and build time?
+
+Our contributions are:
+\begin{itemize}
+    \item A unified, reproducible benchmark comparing Flat, HNSW, IVF, and tuned BM25 under a single dense encoder (\texttt{TAS-B}) and a controlled CPU latency measurement setup.
+    \item An evaluation at matched ANN recall@10 operating points (0.90, 0.95, 0.99) selected strictly on a held-out tuning split, with paired $t$-tests and randomisation tests on MS MARCO test and TREC DL 2019/2020.
+    \item A query-type and query-length error analysis with concrete failure cases, and a discussion of how the speed-up over exact search depends on the latency protocol (single-query vs.\ batched).
+\end{itemize}
+
+\section{Related Work}
+\paragraph{Graph-based ANN indexes.} \citet{malkov2020hnsw} introduced HNSW, a multi-layer proximity graph with logarithmic search complexity and strong recall--latency frontiers. \citet{subramanya2019diskann} extend graph search to disk-resident billion-point collections. \citet{morozov2018nonmetric} show that graph indexes behave differently under inner-product than under metric similarity, which is directly relevant for unnormalised dense retrievers such as ours. Unlike these works, we study how ANN recall loss translates into end-to-end IR metrics.
+\paragraph{Quantisation and inverted files.} \citet{jegou2011pq} proposed product quantisation and inverted-file structures (IVF), which partition the vector space with $k$-means. \citet{johnson2021faiss} implemented scalable Flat, IVF, and HNSW indexes in FAISS, and \citet{guo2020scann} proposed anisotropic quantisation for inner-product search. We contrast IVF against HNSW at matched recall targets and quantify build-time and memory overheads.
+\paragraph{Dense retrieval and toolkits.} \citet{karpukhin2020dpr} popularised bi-encoder dense passage retrieval, and \citet{hofstatter2021tasb} introduced TAS-B, which distils balanced topic-aware margins into DistilBERT. For lexical baselines, \citet{robertson2009bm25} defined BM25, implemented reproducibly in Pyserini \citep{lin2021pyserini}.
+\paragraph{Benchmarks and closest prior work.} \citet{aumuller2020annbench} established ANN-Benchmarks to compare recall--QPS trade-offs across libraries using vector overlap. Closest to our setting, \citet{ma2023anserinihnsw} integrate Lucene HNSW indexes into Anserini and compare them with flat indexes for dense retrieval on MS MARCO. We add IVF, matched-recall operating points chosen on a held-out split, significance tests, a query-level error analysis, and a comparison of latency protocols.
+
+\section{Method}
+We encode all passages and queries with the \texttt{sentence-transformers/msmarco-distilbert-base-tas-b} bi-encoder (768 dimensions, \texttt{max\_seq\_length=256}, dot-product similarity without $L_2$ normalisation). We compare three FAISS index families:
+\begin{itemize}
+    \item \textbf{Flat (\texttt{IndexFlatIP}):} exact inner-product search, the upper bound for dense effectiveness and the reference for ANN recall.
+    \item \textbf{HNSW (\texttt{IndexHNSWFlat}):} $\text{efConstruction}=200$, $M \in \{16, 32\}$, swept over $\text{efSearch} \in \{16, 32, 64, 128, 256, 512\}$.
+    \item \textbf{IVF (\texttt{IndexIVFFlat}):} trained on $\min(N, \max(50\cdot\text{nlist}, 100\text{k}))$ randomly sampled vectors, $\text{nlist} \in \{1024, 4096\}$, swept over $\text{nprobe} \in \{1, 2, 4, 8, 16, 32, 64, 128, 256\}$.
+\end{itemize}
+To avoid test-set leakage, we select matched operating points strictly on the \texttt{tune} split: for each target ANN Recall@10 $\in \{0.90, 0.95, 0.99\}$ and each ANN family, we pick the configuration with the lowest mean single-query latency that meets or exceeds the target.
+
+\section{Experimental Setup}
+\paragraph{Data and splits.} We use a 1,000,000-passage subset of MS MARCO v1 passage \citep{nguyen2016msmarco}. The subset contains every passage judged relevant for any of our query sets, plus a uniform random sample of the remaining passages. We partition MS MARCO \texttt{dev/small} (6,980 judged queries) into a disjoint \texttt{tune} split (1,000 queries) and \texttt{test} split (5,980 queries) with seed 13. We also evaluate on TREC DL 2019 (43 judged queries) and DL 2020 (54) \citep{craswell2020trecdl}.
+\paragraph{Baselines and metrics.} As a classic lexical baseline, we run Pyserini BM25 with $(k_1, b)$ grid-searched over $k_1 \in \{0.6, 0.9, 1.2, 1.5, 2.0\}$ and $b \in \{0.4, 0.6, 0.75, 0.9\}$ on \texttt{tune} only, yielding $k_1=0.6, b=0.75$ ($\text{RR@10}=0.4514$). The modern baseline is exact Flat search with TAS-B. MRR@10, nDCG@10, and Recall@100 are computed with \texttt{ir\_measures} (\texttt{rel=1} for MS MARCO, \texttt{rel=2} for DL19/DL20 MRR and Recall). Significance is tested with a paired $t$-test and a randomisation test (10,000 permutations) against Flat, with Bonferroni correction over 54 comparisons.
+\paragraph{Comparison with published numbers.} Our absolute numbers on MS MARCO dev are higher than those published for the full 8.8M-passage collection (TAS-B MRR@10 $\approx$ 0.34 \citep{hofstatter2021tasb}; BM25 $\approx$ 0.18 \citep{lin2021pyserini}). This is expected: with only 1M passages there are far fewer distractors per query. On TREC DL, which uses graded judgements and is less sensitive to the missing passages, our numbers are close to published ones: Flat reaches nDCG@10 of 0.733 (DL19) and 0.699 (DL20) against roughly 0.72 and 0.69 reported for TAS-B, and BM25 reaches 0.498 and 0.475 against roughly 0.50 and 0.48. We therefore treat the absolute MS MARCO numbers as specific to the 1M subset and focus on \emph{relative} differences between indexes, which are computed on the same corpus.
+\paragraph{Hardware and latency protocol.} All experiments ran on the free tier of Google Colab (CPU-only FAISS, shared VM: [TODO: CPU model], 2 vCPUs, [TODO: RAM] GB RAM), so latency is subject to noisy neighbours. Indexes were built with 2 threads. Single-query latency (mean and p95) is measured once, after a 20-query warm-up, on the first 1,000 \texttt{tune} queries with 1 thread. Batch QPS is measured by searching all 1,000 queries in one call with 2 threads.
+
+\section{Results}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+& \multicolumn{3}{c}{\textbf{MS MARCO Test} ($n=5980$)} & \multicolumn{3}{c}{\textbf{TREC DL 2019} ($n=43$)} & \multicolumn{3}{c}{\textbf{TREC DL 2020} ($n=54$)} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+\textbf{System} & MRR@10 & nDCG@10 & R@100 & nDCG@10 & MRR@10 & R@100 & nDCG@10 & MRR@10 & R@100 \\
+\midrule
+Flat (Exact) & \textbf{0.6522} & \textbf{0.7014} & \textbf{0.9749} & 0.7330 & 0.8872 & 0.7049 & 0.6992 & 0.8344 & \textbf{0.7884} \\
+BM25 ($k_1{=}0.6, b{=}0.75$) & 0.4417$^\dagger$ & 0.4900$^\dagger$ & 0.8495$^\dagger$ & 0.4977$^\dagger$ & 0.6901 & 0.5810 & 0.4747$^\dagger$ & 0.6572 & 0.6477$^\dagger$ \\
+\midrule
+HNSW ($M{=}16$, ef=32) & 0.6000$^\dagger$ & 0.6461$^\dagger$ & 0.9021$^\dagger$ & 0.7310 & \textbf{0.8884} & 0.6968 & 0.6945 & \textbf{0.8483} & 0.7584 \\
+IVF (nl=4096, np=128) & 0.6228$^\dagger$ & 0.6688$^\dagger$ & 0.9238$^\dagger$ & 0.7204 & 0.8665 & 0.6795 & 0.7003 & 0.8454 & 0.7435 \\
+\midrule
+HNSW ($M{=}32$, ef=64) & 0.6387$^\dagger$ & 0.6868$^\dagger$ & 0.9531$^\dagger$ & \textbf{0.7340} & 0.8872 & \textbf{0.7138} & 0.6983 & 0.8344 & \textbf{0.7884} \\
+IVF (nl=4096, np=256) & 0.6349$^\dagger$ & 0.6819$^\dagger$ & 0.9435$^\dagger$ & 0.7293 & 0.8872 & 0.6949 & \textbf{0.7023} & 0.8454 & 0.7688 \\
+\midrule
+HNSW ($M{=}32$, ef=512) & 0.6503$^\dagger$ & 0.6993$^\dagger$ & 0.9713$^\dagger$ & 0.7330 & 0.8872 & 0.7049 & 0.6992 & 0.8344 & 0.7863 \\
+\bottomrule
+\end{tabular}
+\caption{Effectiveness. Operating points are grouped by tune-split ANN recall@10 target (0.90, 0.95, 0.99). Bold marks the best value per column. $^\dagger$: significant difference from Flat under both a paired $t$-test and a randomisation test after Bonferroni correction ($\alpha/54 \approx 0.00093$). Where a system returns the same per-query scores as Flat, the $t$-test is undefined. We did not test HNSW against IVF directly, so their small MRR@10 differences should be read as descriptive.}
+\label{tab:main}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{llrrrrrrr}
+\toprule
+\textbf{Target} & \textbf{Run} & \textbf{Rec@10} & \textbf{Lat (ms)} & \textbf{Lat speed-up} & \textbf{QPS} & \textbf{QPS speed-up} & \textbf{Build (s)} & \textbf{Size (MB)} \\
+\midrule
+Exact & flat & 1.0000 & 275.322 & 1.0$\times$ & 39.4 & 1.0$\times$ & 2.17 & 3072.0 \\
+0.90 & hnsw\_M16\_ef32 & 0.9003 & 0.623 & 441.9$\times$ & 1831.5 & 46.5$\times$ & 1678.6 & 3216.3 \\
+0.90 & ivf\_nl4096\_np128 & 0.9210 & 14.109 & 19.5$\times$ & 85.6 & 2.2$\times$ & 220.1 & 3092.6 \\
+0.95 & hnsw\_M32\_ef64 & 0.9679 & 1.484 & 185.5$\times$ & 861.1 & 21.9$\times$ & 2277.5 & 3344.1 \\
+0.95 & ivf\_nl4096\_np256 & 0.9522 & 25.855 & 10.6$\times$ & 43.7 & 1.1$\times$ & 220.1 & 3092.6 \\
+0.99 & hnsw\_M32\_ef512 & 0.9931 & 5.586 & 49.3$\times$ & 171.4 & 4.4$\times$ & 2277.5 & 3344.1 \\
+\bottomrule
+\end{tabular}
+\caption{Efficiency and tune-split ANN recall@10 for matched operating points. Lat: single-query, 1 thread. QPS: one batched call, 2 threads. Speed-ups are relative to Flat. IVF does not reach the 0.99 target within the swept grid.}
+\label{tab:efficiency}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{pareto.pdf}
+\caption{Recall--latency frontier on the test split. Each point is one search setting (increasing efSearch or nprobe from left to right within a curve); latency was measured on the tune queries. HNSW dominates IVF over the whole range. The jagged IVF nlist=4096 curve reflects noise in single-run latency measurements on shared hardware (e.g., nprobe=16 measured faster than nprobe=4 and 8).}
+\label{fig:pareto}
+\end{figure*}
+
+Tables~\ref{tab:main} and~\ref{tab:efficiency} and Figure~\ref{fig:pareto} present the main results. On MS MARCO test, exact Flat search achieves an MRR@10 of 0.6522, outperforming tuned BM25 (0.4417) by $+0.2105$ ($p < 10^{-285}$), at 275.322\,ms/query.
+
+At the 0.90 recall@10 target, \texttt{hnsw\_M16\_ef32} reduces latency by \textbf{441.9$\times$} (0.623\,ms) and keeps 92.00\% of Flat MRR@10 (0.6000). At the 0.95 target, \texttt{hnsw\_M32\_ef64} keeps 97.92\% of Flat MRR@10 (0.6387) at a \textbf{185.5$\times$} speed-up (1.484\,ms) and is \textbf{17.4$\times$} faster than \texttt{ivf\_nl4096\_np256} with comparable MRR@10 (0.6387 vs.\ 0.6349). Only HNSW reaches the 0.99 target (\texttt{hnsw\_M32\_ef512}), preserving \textbf{99.69\%} of Flat MRR@10 (0.6503). This loss is tiny ($-0.0020$) but statistically significant ($p=5.8\times10^{-4}$, $t$-test). On the smaller DL19/DL20 sets ($n=43, 54$), differences between HNSW/IVF and Flat are generally \emph{not} significant after Bonferroni correction, so large query sets are needed to detect subtle ANN ranking degradation.
+
+\paragraph{Latency protocol matters.} The latency speed-ups over Flat depend on how latency is measured. Single-query, single-thread Flat search is slow (275\,ms), but batching lets BLAS amortise the scan: Flat reaches 39.4 QPS with 2 threads, about 10$\times$ its single-query rate. Under batched throughput, the speed-up of \texttt{hnsw\_M32\_ef512} falls from 49.3$\times$ to 4.4$\times$, and IVF at the 0.95 target is only 1.1$\times$ faster than Flat. The ranking HNSW $>$ IVF is unchanged (about 20$\times$ in QPS at the 0.95 target), but absolute speed-ups over Flat should be quoted together with the protocol.
+
+\paragraph{Parameter ablations.} Increasing HNSW connectivity from $M=16$ to $M=32$ raises build time from 1,678.6\,s to 2,277.5\,s (+35.7\%) and memory from 3,216.3\,MB to 3,344.1\,MB (+4.0\%), but improves the recall--latency frontier: at $\text{efSearch}=64$, tune recall@10 rises from 0.9463 to 0.9679. For IVF, increasing $\text{nlist}$ from 1,024 to 4,096 lowers latency at fixed $\text{nprobe}$ (at $\text{nprobe}=128$, from 45.585\,ms to 14.109\,ms), because each cell holds fewer vectors, although it costs more build time (38.8\,s to 220.1\,s).
+
+\section{Analysis}
+We analyse the lowest-recall operating point (\texttt{hnsw\_M16\_efc200\_ef32}, the worst case among the matched points) versus Flat on MS MARCO test. By query length, \textbf{short queries (1--4 words, $n=1838$)} lose the most (MRR@10 0.7088 $\to$ 0.6197; 208 worse, 22 better), while \textbf{long queries (8+ words, $n=1311$)} are the most resilient (0.5586 $\to$ 0.5387; 44 worse, 11 better). By query type, \emph{who} queries show the largest average loss ($-0.110$; 0.7583 $\to$ 0.6485; $n=225$), followed by \emph{is} ($-0.068$), \emph{where} ($-0.065$) and \emph{what} ($-0.065$). \emph{What} queries account for the largest \emph{number} of degraded queries (189 worse, 19 better) because they are the most frequent type ($n=2322$). These type-level differences come from a single operating point and from small groups ($n<250$ for \emph{who}, \emph{is}, \emph{where}), so they are indicative rather than conclusive.
+
+Three failure examples at this operating point:
+\begin{enumerate}
+    \item \textbf{[535142] ``utm rounds''} (Flat 1.000 $\to$ HNSW 0.000): Flat retrieves the passage on UTM military training ammunition, while HNSW's top result is about Unified Threat Management (UTM) security products.
+    \item \textbf{[999469] ``where is bell buckle tn''} (1.000 $\to$ 0.000): Flat retrieves the passage describing the town of Bell Buckle, Tennessee, while HNSW returns a product description for a whistle buckle.
+    \item \textbf{[990763] ``who is ernest bailes''} (1.000 $\to$ 0.000): Flat retrieves the biography of Texas politician Ernest Bailes, while HNSW returns a passage about Ernest Hemingway.
+\end{enumerate}
+In all three cases the passage returned by HNSW is a plausible match for part of the query but has a lower inner product than the true top-1, i.e., the graph search converged to a nearby region and missed the best passage. A plausible but untested explanation is that graph indexes are less well-behaved under unnormalised inner-product similarity than under metric distances \citep{morozov2018nonmetric}, which would hurt short, ambiguous queries most. Testing this (e.g., via an $L_2$ reduction or by comparing the norms of the passages returned by HNSW and Flat) is left to future work.
+
+\section{Conclusion and Limitations}
+On MS MARCO passage retrieval, HNSW dominates IVF on the recall--latency frontier: it is 17.4--22.6$\times$ faster than IVF at matched recall (single-query) and 49.3--441.9$\times$ faster than exact Flat search, while keeping 92--99.7\% of Flat MRR@10. IVF retains advantages in build time (10.3$\times$ faster than HNSW $M=32$) and memory (7.5\% lower). The speed-up over Flat is much smaller under batched throughput (4.4--46.5$\times$ for HNSW).
+
+\textbf{Limitations.} (i) A single dense encoder (TAS-B) and a 1M-passage subset rather than the full 8.8M collection, so absolute scores are not comparable to published full-collection numbers; (ii) CPU-only FAISS on a shared free-tier Colab VM, with single-run latency measurements that show visible noise (Figure~\ref{fig:pareto}), so small latency differences should not be over-interpreted; (iii) no direct significance test between HNSW and IVF; (iv) the error analysis covers one operating point, and its explanation is a hypothesis; (v) $\text{efConstruction}$ was fixed at 200 and IVF-PQ was not evaluated.
+
+\section*{Author Contributions}
+Mustafa Mohammed Abdelaziz Twala handled data preparation, dense encoding, pipeline integration, and final paper assembly. Omar Mohamed Abdelwahed Hamed implemented and tuned the BM25 baseline. Menna Mostafa Ali Abdelhamid Khalil ran and analysed the HNSW sweeps. Nada Mahmoud Abdelhamid Hamed ran and analysed the Flat and IVF sweeps. Salma Maged Emam Galal Abdelmageed executed the evaluation pipeline and statistical significance tests. Salma Salah Fouad Abdelkader Elkholy conducted the error analysis, curated failure examples, and reviewed paper writing.
+
+\section*{AI Usage}
+AI coding assistants were used for code scaffolding, debugging minor runtime issues (variable-length BM25 result lists), and improving English prose and LaTeX formatting. All experimental numbers, tables, significance tests, and error examples were generated directly from actual script executions.
+
+\bibliographystyle{acl_natbib}
+\bibliography{refs}
+\end{document}
