@@ -47,3 +47,7 @@ DL19/DL20 use `rel=2` as relevant for MRR and Recall (see `measures` in the conf
 `python src/make_figure.py results paper` regenerates `paper/pareto.pdf` from them.
 Expect a long run: the HNSW builds alone take roughly 28-38 minutes.
 Latency numbers depend on the machine and are noisy on shared hardware.
+
+## Environment
+Python 3 (Google Colab). Library versions are pinned in `requirements.txt` (the versions installed by
+`pip install -r requirements.txt` on Colab; `torch` is the CPU build). Java 21+ is required for Pyserini.

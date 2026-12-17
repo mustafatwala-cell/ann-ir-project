@@ -1,11 +1,12 @@
 numpy==2.5.3
 scipy==1.18.1
-pandas
+pandas==2.2.3
+matplotlib==3.10.0
 faiss-cpu==1.16.1
 ir_measures==0.4.3
 ir_datasets==0.6.3
 ranx==0.3.21
 PyYAML==6.0.3
-sentence-transformers
-torch
-pyserini
+sentence-transformers==5.7.0
+torch==2.14.1
+pyserini==2.5.0
