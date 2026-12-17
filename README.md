@@ -40,3 +40,10 @@ Numbers from the smoke test mean nothing; they only show the pipeline runs.
 ## Metrics
 `ir_measures` computes all metrics (no hand-written metric code). MS MARCO dev uses binary labels;
 DL19/DL20 use `rel=2` as relevant for MRR and Recall (see `measures` in the config).
+
+## Precomputed results
+`results/` contains the CSVs produced by the pipeline on the default 1M-passage configuration
+(free-tier Google Colab, CPU-only FAISS, 2 vCPUs). They are the exact numbers used in `paper/paper_main.tex`.
+`python src/make_figure.py results paper` regenerates `paper/pareto.pdf` from them.
+Expect a long run: the HNSW builds alone take roughly 28-38 minutes.
+Latency numbers depend on the machine and are noisy on shared hardware.

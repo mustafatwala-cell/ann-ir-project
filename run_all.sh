@@ -9,3 +9,4 @@ python src/run_ann.py      --config "$CFG"
 python src/evaluate.py     --config "$CFG"
 python src/significance.py --config "$CFG"
 python src/error_analysis.py --config "$CFG"
+python src/make_figure.py work/results paper
